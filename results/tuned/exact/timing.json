@@ -1,0 +1,11 @@
+{
+  "instances": 75,
+  "cities": 20,
+  "mean_ms": {
+    "feature_building": 0.12456073333548072,
+    "nearest_neighbour": 0.05281694671187628,
+    "two_opt": 0.3783139465789039,
+    "held_karp": 971.1962117333679,
+    "model_decoding": 0.6993519066963927
+  }
+}
