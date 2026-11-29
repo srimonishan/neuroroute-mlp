@@ -12,6 +12,8 @@ env/
 # Generated processed datasets & local artifacts
 data/processed/*.npz
 outputs/
+results/**/best_weights.npz
+results/quick/
 *.log
 
 # OS / IDE
