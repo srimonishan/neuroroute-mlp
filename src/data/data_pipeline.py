@@ -23,21 +23,41 @@ def load_distance_matrix(path=CSV_PATH):
     return df.values.astype(float)
 
 
+def audit_matrix(D):
+    """Return the dataset audit checks as a dictionary (used by validate_matrix and tests)."""
+    n = D.shape[0]
+    off_diag = D[~np.eye(n, dtype=bool)]
+    finite = off_diag[np.isfinite(off_diag)]
+    return {
+        "shape": D.shape,
+        "square": D.shape[0] == D.shape[1],
+        "missing": int(np.isnan(D).sum()),
+        "non_finite": int((~np.isfinite(D)).sum()),
+        "negative": int((D < 0).sum()),
+        "symmetric": bool(np.allclose(D, D.T)),
+        "zero_diagonal": bool(np.allclose(np.diag(D), 0)),
+        "min": float(finite.min()),
+        "max": float(finite.max()),
+        "mean": float(round(finite.mean(), 2)),
+        # Duplicate cities would have identical distance rows
+        "duplicates": n - len({tuple(row) for row in D}),
+    }
+
+
 def validate_matrix(D):
     """Check that the distance matrix is valid and print a summary."""
-    n = D.shape[0]
-    print("Shape            :", D.shape)
-    print("Square matrix    :", D.shape[0] == D.shape[1])
-    print("Missing values   :", int(np.isnan(D).sum()))
-    print("Symmetric        :", np.allclose(D, D.T))
-    print("Diagonal all 0   :", np.allclose(np.diag(D), 0))
-    off_diag = D[~np.eye(n, dtype=bool)]
-    print("Min distance     :", off_diag.min())
-    print("Max distance     :", off_diag.max())
-    print("Mean distance    :", round(off_diag.mean(), 2))
-    # Duplicate cities would have identical distance rows
-    n_dup = n - len({tuple(row) for row in D})
-    print("Duplicate cities :", n_dup)
+    a = audit_matrix(D)
+    print("Shape            :", a["shape"])
+    print("Square matrix    :", a["square"])
+    print("Missing values   :", a["missing"])
+    print("Non-finite values:", a["non_finite"])
+    print("Negative values  :", a["negative"])
+    print("Symmetric        :", a["symmetric"])
+    print("Diagonal all 0   :", a["zero_diagonal"])
+    print("Min distance     :", a["min"])
+    print("Max distance     :", a["max"])
+    print("Mean distance    :", a["mean"])
+    print("Duplicate cities :", a["duplicates"])
 
 
 def tour_length(D, tour):
@@ -139,7 +159,15 @@ def build_split(matrices, tours):
 
 
 def build_dataset(D, n_instances=N_INSTANCES, n_cities=N_CITIES, seed=SEED):
-    """Full pipeline: instances -> split (70/15/15) -> samples -> .npz file."""
+    """Full pipeline: instances -> split (70/15/15) -> samples -> .npz file.
+
+    Preprocessing is fitted per instance only: each instance's distances are
+    divided by that instance's own maximum, so no statistic is shared between
+    instances or splits. The fitted scale factors are saved as
+    train_scale / val_scale / test_scale.
+    """
+    if not 3 <= n_cities <= D.shape[0]:
+        raise ValueError(f"n_cities must be between 3 and {D.shape[0]}, got {n_cities}.")
     rng = np.random.default_rng(seed)
     matrices, tours, indices = make_instances(D, n_instances, n_cities, rng)
 
@@ -163,6 +191,10 @@ def build_dataset(D, n_instances=N_INSTANCES, n_cities=N_CITIES, seed=SEED):
         test_matrices=matrices[te], test_tours=tours[te],  # for tour-length evaluation
         # Split manifest: original city indices of every instance in each split
         train_city_idx=indices[tr], val_city_idx=indices[va], test_city_idx=indices[te],
+        # Fitted preprocessing: per-instance scale factor used to normalise distances
+        train_scale=matrices[tr].max(axis=(1, 2)),
+        val_scale=matrices[va].max(axis=(1, 2)),
+        test_scale=matrices[te].max(axis=(1, 2)),
     )
     return X_train, y_train, X_val, y_val, X_test, y_test
 

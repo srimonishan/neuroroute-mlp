@@ -43,3 +43,36 @@ To prevent data leakage—where consecutive steps of the same tour appear in bot
 * **Test Set (15%):** `75` instances $\rightarrow$ `1,425` samples (`X_test`: `(1425, 60)`, `y_test`: `(1425,)`).
 
 The processed arrays, held-out test distance matrices (`test_matrices`, `test_tours`), and the instance split manifest (`train_city_idx`, `val_city_idx`, `test_city_idx`) were exported to `data/processed/processed.npz`.
+
+---
+
+### 1.5 Dataset Provenance, Units & Permitted Use
+* **Origin:** `data/raw/tsp_data_100_distance_matrix.csv` is the single dataset supplied with the PUSL2099 *Algorithms for Machine Learning* C1 coursework brief (NSBM / University of Plymouth, provisional assessment guidelines). The brief describes it as *"one possible instance for this work"* and leaves synthetic data generation to the group. It is stored unmodified in `data/raw/`; everything derived from it is generated into `data/processed/` (git-ignored).
+* **Schema:** a header row and an index column `City_0 … City_99`, followed by a $100 \times 100$ matrix of pairwise travel costs. Row $i$, column $j$ is the cost $d(i,j)$ of travelling from city $i$ to city $j$.
+* **Units:** the brief does not state a unit (no kilometres, minutes or coordinates are given). Costs are therefore treated as **dimensionless travel costs**, and every tour cost in this project is reported in the same unit.
+* **Permitted use:** the brief provides the dataset for this assessment and attaches no licence. It is used only for this coursework, and the repository credits its source here.
+* **Automated audit:** `audit_matrix` in `src/data/data_pipeline.py` checks shape, squareness, missing values, non-finite values, negative values, symmetry, zero diagonal, value range and duplicate city rows. `python src/data/data_pipeline.py` prints every check, and `tests/test_data_pipeline.py` verifies both the supplied matrix (all checks pass) and deliberately corrupted matrices (every fault is detected).
+
+### 1.6 Preprocessing Policy (Fitted Per Instance)
+* The only learned transformation is distance normalisation. Each instance's distances are divided by **that instance's own maximum distance** (`sub.max()`). No mean, variance or maximum is computed across instances, so **no statistic from the validation or test split can reach the training features**. Every transformation is fitted using only the instance it is applied to.
+* The fitted transformations are saved with the data: `train_scale`, `val_scale` and `test_scale` in `processed.npz` hold the scale factor of every instance (350 / 75 / 75 values), so any feature vector can be converted back to raw costs.
+* `tests/test_data_pipeline.py` proves the policy: features equal raw distances divided by the saved instance scale, and an instance's samples are byte-identical whether it is processed alone or together with other instances.
+
+### 1.7 Tie-Breaking, Duplicates & Supported Sizes
+* **Duplicate cities:** the audit counts identical distance rows (repeated cities); the supplied matrix has none. The dataset has no coordinates, so repeated coordinates show up as duplicate rows.
+* **Ties in the reference solver:** Nearest Neighbour picks the **lowest city index** among equally close cities (strict `<` comparison). 2-opt only accepts a move that shortens the tour by more than $10^{-9}$, so equal-cost moves never cause cycling.
+* **Ties in decoding:** masked `argmax` in `decode_tour` returns the **lowest unvisited index** when logits are equal.
+* **Equivalent tours:** rotation to start city `0` plus the canonical direction rule give every tour exactly one label sequence.
+* **Supported sizes:** `build_dataset` accepts $3 \le n \le 100$ cities per instance. Below 3 there is only one possible tour, and above 100 there are not enough cities to sample. `decode_tour` needs at least 2 cities, and the exact solver supports up to 20.
+* All of these rules are covered by `tests/test_data_pipeline.py`.
+
+### 1.8 Label Quality Against the Exact Optimum
+The NN + 2-opt reference labels were checked against the true optimum, computed exactly with Held-Karp dynamic programming (`src/routing/exact.py`), on all 75 held-out test instances (`python experiments/validate_exact.py`, output in `results/tuned/exact/`):
+
+| Tours | Mean tour cost | Mean gap vs optimum | Optimal on |
+| --- | ---: | ---: | ---: |
+| Exact optimum (Held-Karp) | 385.01 | 0.00% | 100% |
+| Nearest Neighbour | 451.32 | 17.15% | 0% |
+| NN + 2-opt reference labels | 393.09 | 2.08% | 42.7% |
+
+The labels the MLP learns from are therefore within about 2% of optimal on average, and exactly optimal on 32 of the 75 instances.
