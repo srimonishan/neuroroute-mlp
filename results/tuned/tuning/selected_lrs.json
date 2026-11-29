@@ -1,0 +1,29 @@
+{
+  "selection_rule": "highest best-validation accuracy; ties -> smaller lr; test split never used",
+  "tuning_seed": 0,
+  "grid_factors": [
+    0.03,
+    0.1,
+    0.3,
+    1.0,
+    3.0
+  ],
+  "epochs": 50,
+  "batch_size": 64,
+  "tries_per_optimizer": 5,
+  "baseline_lrs": {
+    "sgd": 0.05,
+    "momentum": 0.05,
+    "adagrad": 0.05,
+    "rmsprop": 0.001,
+    "adam": 0.001
+  },
+  "selected_lrs": {
+    "sgd": 0.05,
+    "momentum": 0.005,
+    "adagrad": 0.015,
+    "rmsprop": 0.0003,
+    "adam": 0.0003
+  },
+  "tuning_wall_time_s": 253.37216760000047
+}

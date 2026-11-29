@@ -1,0 +1,29 @@
+{
+  "experiment": "baseline",
+  "optimizer": "sgd",
+  "hyperparameters": {
+    "lr": 0.05
+  },
+  "optimizer_state_floats": 0,
+  "seed": 42,
+  "epochs": 50,
+  "batch_size": 64,
+  "model": {
+    "input_dim": 60,
+    "hidden_dims": [
+      128,
+      64
+    ],
+    "output_dim": 20,
+    "activation": "relu",
+    "init_seed": 42,
+    "parameters": 17364
+  },
+  "checkpoint_rule": "best validation accuracy (earliest epoch on ties)",
+  "timing_rule": "time.perf_counter around shuffle + forward + backward + step; excludes evaluation",
+  "dataset": "data/processed/processed.npz",
+  "python_version": "3.14.8",
+  "numpy_version": "2.3.5",
+  "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43",
+  "timestamp_utc": "2026-11-29T17:31:38+00:00"
+}

@@ -1,0 +1,66 @@
+{
+  "label": "tuned",
+  "runs": [
+    "adam_seed42",
+    "adagrad_seed42",
+    "rmsprop_seed42",
+    "momentum_seed42",
+    "sgd_seed42",
+    "adam_seed43",
+    "momentum_seed43",
+    "adagrad_seed43",
+    "sgd_seed43",
+    "rmsprop_seed43",
+    "adagrad_seed44",
+    "rmsprop_seed44",
+    "sgd_seed44",
+    "adam_seed44",
+    "momentum_seed44"
+  ],
+  "optimizers": [
+    "sgd",
+    "momentum",
+    "adagrad",
+    "rmsprop",
+    "adam"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 50,
+  "batch_size": 64,
+  "learning_rates": {
+    "sgd": 0.05,
+    "momentum": 0.005,
+    "adagrad": 0.015,
+    "rmsprop": 0.0003,
+    "adam": 0.0003
+  },
+  "run_order": {
+    "42": [
+      "adam",
+      "adagrad",
+      "rmsprop",
+      "momentum",
+      "sgd"
+    ],
+    "43": [
+      "adam",
+      "momentum",
+      "adagrad",
+      "sgd",
+      "rmsprop"
+    ],
+    "44": [
+      "adagrad",
+      "rmsprop",
+      "sgd",
+      "adam",
+      "momentum"
+    ]
+  },
+  "command": "python experiments/tune_learning_rates.py",
+  "wall_time_s": 180.55177458100025
+}
