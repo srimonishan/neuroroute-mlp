@@ -6,7 +6,7 @@
 
 NeuroRoute is an intelligent routing system for the Travelling Salesperson Problem (TSP). A Multilayer Perceptron (MLP), written from scratch in NumPy, learns to choose the next city of a tour. Five optimizers, also written from scratch (**SGD, SGD with Momentum, AdaGrad, RMSprop and Adam**), are compared under controlled training conditions. The project links classification performance with route quality, convergence, execution time and algorithmic complexity.
 
-> **Current status:** Member 1 (data pipeline), Member 2 (MLP model, route decoder, gradient tests) and Member 3 (five optimizers, controlled trainer, baseline and equal-budget tuned benchmarks over seeds 42/43/44, route evaluation, charts and tables) are implemented; **24/24 unit tests pass**. Member 4 (written analysis and final PDF report) and the submission tasks are still open. Items marked *awaiting teammate review* still need a second reviewer. Every decoded tour is valid, but the learned tours are **longer than Nearest Neighbour tours**. See [Key findings](#7-key-findings).
+> **Current status:** Member 1 (data pipeline), Member 2 (MLP model, route decoder, gradient tests) and Member 3 (five optimizers, controlled trainer, baseline and equal-budget tuned benchmarks over seeds 42/43/44, route evaluation, exact Held-Karp optimality check, charts and tables) are implemented and complete; **37/37 unit tests pass**, and the whole project was reproduced from a clean environment with the pinned dependencies. Only Member 4's written report and the submission tasks remain. Items marked *awaiting teammate review* still need a second reviewer. Every decoded tour is valid, but the learned tours are **longer than Nearest Neighbour tours**. See [Key findings](#7-key-findings).
 
 | Project detail | Value |
 | --- | --- |
@@ -58,7 +58,7 @@ NeuroRoute is an intelligent routing system for the Travelling Salesperson Probl
 
 $$C(\pi) = \sum_{k=0}^{n-2} d(\pi_k, \pi_{k+1}) + d(\pi_{n-1}, \pi_0).$$
 
-**Dataset.** The supplied matrix `data/raw/tsp_data_100_distance_matrix.csv` has 100 cities (`City_0`–`City_99`). It is symmetric, with a zero diagonal and no missing values; off-diagonal costs range from 0.63 to 126.80 (mean 53.60). The costs are **not Euclidean**: there are 113 triangle-inequality violations, kept as supplied. On the full instance, Nearest Neighbour (NN) from city 0 gives a tour of **991.46**, improved by 2-opt to **831.64**.
+**Dataset.** The matrix `data/raw/tsp_data_100_distance_matrix.csv` was supplied with the PUSL2099 C1 brief as *"one possible instance"*. The brief gives no units, so costs are treated as dimensionless travel costs. It has 100 cities (`City_0`–`City_99`). It is symmetric, with a zero diagonal and no missing values; off-diagonal costs range from 0.63 to 126.80 (mean 53.60). The costs are **not Euclidean**: there are 113 triangle-inequality violations, kept as supplied. On the full instance, Nearest Neighbour (NN) from city 0 gives a tour of **991.46**, improved by 2-opt to **831.64**.
 
 **Why an MLP.** The coursework asks for an MLP classifier and a comparison of optimizers that train it. We build a tour one decision at a time: at each step the MLP sees the current routing state and **classifies which city to visit next**. This turns a combinatorial problem into supervised multi-class classification with measurable accuracy and loss, which is exactly what an optimizer comparison needs. Route quality is then measured separately, by decoding complete tours and comparing their cost with NN and NN + 2-opt. Masking already-visited cities makes every decoded tour valid by construction. The goal is to study optimizer behaviour on a realistic learning task, not to beat dedicated TSP solvers.
 
@@ -73,6 +73,10 @@ $$C(\pi) = \sum_{k=0}^{n-2} d(\pi_k, \pi_{k+1}) + d(\pi_{n-1}, \pi_0).$$
 | Samples | Each tour yields 19 decision steps; the label is the next city (class 0–19) |
 | Features ($3n = 60$) | One-hot current city (20) + visited mask (20) + distances from the current city divided by the instance's maximum distance (20) |
 | Split | **By instance** before step decomposition: 350 / 75 / 75 instances → **6,650 / 1,425 / 1,425** samples. Test distance matrices and reference tours are kept for route evaluation |
+| Audit | `audit_matrix` checks shape, missing, non-finite and negative values, symmetry, zero diagonal, range and duplicate cities; all pass on the supplied matrix |
+| Preprocessing | Fitted **per instance only** (divide by that instance's maximum), so no statistic crosses instances or splits; the fitted scale factors are saved as `train_scale` / `val_scale` / `test_scale` |
+| Ties and sizes | NN and decoding break ties by the lowest city index; supported instance size $3 \le n \le 100$ |
+| Label quality | Checked against exact Held-Karp optima on the 75 test instances: NN + 2-opt labels are **2.08% above optimal** on average and optimal on 42.7% of instances |
 
 ## 3. Model architecture and system pipeline
 
@@ -86,7 +90,7 @@ $$C(\pi) = \sum_{k=0}^{n-2} d(\pi_k, \pi_{k+1}) + d(\pi_{n-1}, \pi_0).$$
 | Output | 64 → 20 | logits | Xavier uniform | 1,300 |
 | **Total** | | | | **17,364** (17,152 weights + 212 biases) |
 
-The loss is **softmax cross-entropy**, computed with the log-sum-exp trick for numerical stability. Its gradient with respect to the logits is $(\hat p - \text{onehot}(y))/B$, and backpropagation passes it through every dense layer. Decoding is **masked greedy**: visited cities (and invalid edges) get logit $-\infty$, the argmax is taken, and the finished tour is checked by `validate_tour`.
+The loss is **softmax cross-entropy**, computed with the log-sum-exp trick for numerical stability. It fits the target because the next city is exactly one of 20 mutually exclusive classes. Softmax turns the logits into a probability distribution over those classes, and cross-entropy is the negative log-likelihood of the reference city under that distribution, so minimising it is maximum-likelihood training of a categorical model. The masked decoder then reuses those probabilities directly to rank valid next cities. Its gradient with respect to the logits is $(\hat p - \text{onehot}(y))/B$, and backpropagation passes it through every dense layer. Decoding is **masked greedy**: visited cities (and invalid edges) get logit $-\infty$, the argmax is taken, and the finished tour is checked by `validate_tour`.
 
 ### System pipeline
 
@@ -114,6 +118,7 @@ flowchart LR
         J["Test accuracy<br/>used once per run"]
         K["Masked greedy decoding<br/>tour validity and cost"]
         L["Tables and charts<br/>results/"]
+        M["Exact Held-Karp optima<br/>optimality gap"]
     end
     C --> F
     D --> F
@@ -125,6 +130,8 @@ flowchart LR
     I --> J
     J --> K
     K --> L
+    K --> M
+    M --> L
 ```
 
 ## 4. The five optimizers
@@ -226,14 +233,30 @@ Mean across seeds 42/43/44, with a shaded ± std band. The matching baseline cha
 
 ![Training time per epoch, tuned run](results/tuned/figures/epoch_time.png)
 
+### 6.6 Exact optimality check (`results/tuned/exact/`)
+
+All 75 held-out test instances were solved exactly with Held-Karp dynamic programming (`src/routing/exact.py`, ≈ 1 s per instance), giving the true optimality gap of each tour source. Model rows are the tuned checkpoints, mean ± std over seeds 42/43/44. The baseline checkpoints are in `results/exact/`.
+
+| Tours | Mean tour cost | Mean gap vs optimum (%) | Optimal tours (%) |
+| --- | ---: | ---: | ---: |
+| Exact optimum (Held-Karp) | 385.01 | 0.00 | 100.0 |
+| Nearest Neighbour | 451.32 | 17.15 | 0.0 |
+| NN + 2-opt reference labels | 393.09 | 2.08 | 42.7 |
+| MLP + SGD | 490.71 ± 1.29 | 27.44 ± 0.31 | 0.0 |
+| MLP + SGD + Momentum | 481.40 ± 2.85 | 25.04 ± 0.81 | 0.0 |
+| MLP + AdaGrad | 474.87 ± 7.96 | 23.32 ± 2.05 | 0.0 |
+| MLP + RMSprop | 484.87 ± 3.35 | 25.87 ± 0.93 | 0.0 |
+| MLP + Adam | 479.87 ± 4.20 | 24.62 ± 1.11 | 0.0 |
+
 ## 7. Key findings
 
 1. **The learning rate matters more than the optimizer.** With family-default rates the test-accuracy spread is 10.5 points (60.23–70.69%). After equal-budget tuning it shrinks to 3.9 points (69.01–72.87%).
 2. **Momentum's baseline last place came from its step size.** At $\eta = 0.05$ its effective step $\eta/(1-\beta)$ is 0.5. It overfits (baseline validation loss rises from ≈ 1.3 at epoch 10 to ≈ 2.4 at epoch 50) and reaches only 60.23%. Tuning picks $\eta = 0.005$, an effective step of **0.05, exactly SGD's best rate**. Momentum then reaches **70.95 ± 0.07%**, about 2 points above SGD, with the smallest spread across seeds.
 3. **AdaGrad and Adam are joint best after tuning:** AdaGrad 72.87 ± 0.47% and Adam 72.40 ± 0.80%, within one standard deviation of each other. AdaGrad learns fastest early (56.6% mean validation accuracy at epoch 6, while the others are at 30–36%).
 4. **Adam and RMSprop are still improving at epoch 50.** Their best epochs average 49.3 and 48.0, and Adam's mean validation accuracy rises 67.4% → 69.9% → 71.5% at epochs 30/40/50. Their tuned ranking is limited by the 50-epoch budget.
-5. **Every tour is valid, but the model's tours are worse than Nearest Neighbour.** Masked decoding gives 100% valid tours for all 30 trained models. Yet even the best tuned model (AdaGrad, 474.87) is 5.2% longer than plain Nearest Neighbour (451.32) and 20.9% longer than the reference. About 71–73% per-step accuracy is not enough: one wrong step sends the rest of the greedy tour onto a different path.
-6. **Epoch time hardly depends on the optimizer.** All five take 0.21–0.23 s per epoch, and machine-speed drift between seeds (up to ≈ 23%) is larger than the differences between optimizers. This matches the complexity analysis: an optimizer step costs $O(P)$ once per batch, while forward and backward passes cost $O(BW)$, about 64 times more.
+5. **Every tour is valid, but the model's tours are worse than Nearest Neighbour.** Masked decoding gives 100% valid tours for all 30 trained models. Yet even the best tuned model (AdaGrad, 474.87) is 5.2% longer than plain Nearest Neighbour (451.32), 20.9% longer than the reference and **23.3% above the exact optimum** (385.01). None of the 1,125 decoded test tours is optimal. About 71–73% per-step accuracy is not enough: one wrong step sends the rest of the greedy tour onto a different path.
+6. **The labels are not the bottleneck.** The NN + 2-opt reference labels are only 2.08% above optimal and exactly optimal on 32 of 75 instances, so the gap comes from imitating them step by step, not from the labels themselves.
+7. **Epoch time hardly depends on the optimizer.** All five take 0.21–0.23 s per epoch, and machine-speed drift between seeds (up to ≈ 23%) is larger than the differences between optimizers. This matches the complexity analysis: an optimizer step costs $O(P)$ once per batch, while forward and backward passes cost $O(BW)$, about 64 times more.
 
 ## 8. Complexity
 
@@ -254,18 +277,30 @@ $P$ = 17,364 parameters, $W$ = 17,152 dense weights, $B$ = 64, $N$ = 6,650 train
 | One epoch | $O(NW + \lceil N/B \rceil \cdot c_\text{opt} P)$ | the optimizer term is about $B$ times smaller than the forward/backward term |
 | Decoding one tour | $O(nW + n^2)$ | $n - 1$ single-sample forward passes plus masking |
 
-Derivations: [docs/member2_mlp_architecture.md §2.6](docs/member2_mlp_architecture.md) (forward, backward, decoding) and [docs/member3_optimizers.md §3.3](docs/member3_optimizers.md) (optimizer updates).
+**Stages outside training** (per 20-city instance; measured means over the 75 test instances, `results/tuned/exact/timing.json`):
+
+| Stage | Time complexity | Measured (ms) |
+| --- | --- | ---: |
+| Feature building | $O(n^2)$ | 0.12 |
+| Nearest Neighbour | $O(n^2)$ | 0.05 |
+| 2-opt | $O(n^2)$ per improvement pass | 0.38 |
+| Model decoding | $O(nW + n^2)$ | 0.70 |
+| Exact Held-Karp | $O(n^2 2^n)$ time, $O(n 2^n)$ memory | 971 |
+
+Everything except Held-Karp costs under a millisecond per instance, compared with ≈ 220 ms per training epoch. Held-Karp is exponential, which is why it only validates 20-city instances and heuristics generate the labels.
+
+Derivations: [docs/member2_mlp_architecture.md §2.6](docs/member2_mlp_architecture.md) (forward, backward, decoding) and [docs/member3_optimizers.md §3.3 and §3.8](docs/member3_optimizers.md) (optimizer updates and the stages outside training).
 
 ## 9. Limitations
 
 - **Fixed instance size.** The model has 60 inputs and 20 outputs, so it **cannot decode the full 100-city instance** directly. The 100-city matrix is used only as the source of the sub-problems and for the NN / 2-opt baseline.
-- **Heuristic labels.** Labels come from NN + 2-opt, not optimal tours. Accuracy measures agreement with a heuristic, and no optimality is claimed.
+- **Heuristic labels.** Labels come from NN + 2-opt, not optimal tours (2.08% above optimal on average). Accuracy measures agreement with this heuristic, not optimality.
 - **Shared geography.** Every instance is drawn from the same 100 cities. Splitting by instance prevents tour leakage, but test instances reuse cities and edges seen in training.
 - **Limited tuning.** Only the learning rate was tuned (5 values, one tuning seed). $\beta$, $\rho$, $\epsilon$, batch size and epochs were fixed, and the 50-epoch budget cuts Adam and RMSprop short.
 - **Few seeds.** Three seeds give rough uncertainty estimates; no significance tests are claimed.
-- **Timing.** Times come from a single laptop CPU, where machine drift exceeds the differences between optimizers.
+- **Timing.** Times come from a single laptop CPU, where machine drift exceeds the differences between optimizers, and absolute times depend on the numpy/BLAS build (≈ 3× faster with the pinned numpy 2.5.3; see [Reproducibility](#reproducibility)).
 - **Greedy decoding.** There is no beam search or 2-opt post-processing of the model's tours.
-- **Environment.** These experiments ran on Linux; the pinned Windows environment still needs an independent rerun.
+- **Environment.** The full project was reproduced on Linux in a clean virtual environment with the pinned versions. A rerun on Windows by another team member is still outstanding.
 
 ## 10. How to run
 
@@ -278,7 +313,7 @@ pip install -r requirements.txt
 # 2. Build the dataset -> data/processed/processed.npz
 python src/data/data_pipeline.py
 
-# 3. Run all unit tests (24 tests: model, decoder, optimizers, trainer, experiment helpers)
+# 3. Run all unit tests (37 tests: data pipeline, model, decoder, exact solver, optimizers, trainer, experiment helpers)
 python -m unittest discover -s tests -v
 
 # 4. Smoke tests (3 epochs, seed 42; written to results/quick/, which git ignores)
@@ -295,7 +330,13 @@ python experiments/tune_learning_rates.py
 # 7. Charts and tables for both runs
 python experiments/make_charts.py
 python experiments/make_charts.py --results-dir results/tuned
+
+# 8. Exact optimality check of labels and model tours (Held-Karp, about 1 minute each)
+python experiments/validate_exact.py                          # tuned checkpoints   -> results/tuned/exact/
+python experiments/validate_exact.py --results-dir results    # baseline checkpoints -> results/exact/
 ```
+
+The exact check decodes with the saved `best_weights.npz` checkpoints, so run steps 5 and 6 first. `python experiments/validate_exact.py --quick` solves only 5 instances (written to `results/quick/exact/`).
 
 Useful options (see `--help` on each script): `--epochs`, `--batch-size`, `--seeds`, `--optimizers`, `--lr-sgd`, `--lr-momentum`, `--lr-adagrad`, `--lr-rmsprop`, `--lr-adam`, `--output-dir`, `--label` (`run_optimizers.py`), and `--grid-factors`, `--tuning-seed` (`tune_learning_rates.py`).
 
@@ -308,7 +349,7 @@ Useful options (see `--help` on each script): `--epochs`, `--batch-size`, `--see
 | `routing.json` | valid-tour rate, mean model / NN / reference cost, gap, per-instance costs |
 | `best_weights.npz` | best-validation checkpoint (git-ignored; regenerated by the commands above) |
 
-Aggregates: `summary.csv`, `routing_summary.csv`, `all_runs.csv`, `manifest.json` (exact command, run list, per-seed run order), `figures/*.png`, `tables/*.csv|md`; plus `results/tuned/tuning/` (`tuning_results.csv`, `selected_lrs.json`, `tuning_table.md`).
+Aggregates: `summary.csv`, `routing_summary.csv`, `all_runs.csv`, `manifest.json` (exact command, run list, per-seed run order), `figures/*.png`, `tables/*.csv|md`; plus `results/tuned/tuning/` (`tuning_results.csv`, `selected_lrs.json`, `tuning_table.md`) and `exact/` (`optimality_summary.csv|md`, `optimality_per_instance.csv`, `model_tours_vs_optimal.csv`, `timing.json`).
 
 ## 11. Repository structure
 
@@ -318,33 +359,38 @@ neuroroute-mlp/
 ├── requirements.txt                 # numpy, pandas, matplotlib (pinned)
 ├── .gitignore                       # ignores processed data, checkpoints and results/quick/
 ├── data/
-│   ├── README.md                    # problem formulation, dataset audit, features, split (Member 1)
+│   ├── README.md                    # formulation, audit, provenance, preprocessing, ties, label quality (Member 1)
 │   ├── raw/tsp_data_100_distance_matrix.csv
 │   └── processed/                   # processed.npz (generated, git-ignored)
 ├── src/
 │   ├── data/data_pipeline.py        # instances, NN + 2-opt labels, features, split (Member 1)
 │   ├── models/                      # activations, DenseLayer, softmax cross-entropy, MLP (Member 2)
 │   ├── routing/decoder.py           # masked decoding, tour validation and cost (Member 2)
+│   ├── routing/exact.py             # exact Held-Karp solver for n <= 20 (Member 3)
 │   ├── optimizers/                  # base, sgd, momentum, adagrad, rmsprop, adam (Member 3)
 │   ├── training/trainer.py          # seeded mini-batch trainer, checkpointing, timing (Member 3)
 │   └── evaluation/reporting.py      # seed aggregation and table formatting (Member 3)
 ├── experiments/
 │   ├── run_optimizers.py            # controlled five-optimizer benchmark (Member 3)
 │   ├── tune_learning_rates.py       # equal-budget learning-rate tuning (Member 3)
-│   └── make_charts.py               # matplotlib charts and CSV/markdown tables (Member 3)
+│   ├── make_charts.py               # matplotlib charts and CSV/markdown tables (Member 3)
+│   └── validate_exact.py            # optimality gap vs Held-Karp, stage timings (Member 3)
 ├── tests/
+│   ├── test_data_pipeline.py        # audit, per-instance preprocessing, ties, size limits
 │   ├── test_mlp.py                  # model, loss, gradients, decoder (Member 2)
+│   ├── test_exact.py                # Held-Karp vs brute force (Member 3)
 │   ├── test_optimizers.py           # hand calculation, bowl, in-place, reset, Adam bias (Member 3)
 │   ├── test_trainer.py              # batches, checkpointing, reproducibility (Member 3)
 │   └── test_experiments.py          # run order, LR grid, LR selection (Member 3)
 ├── docs/
+│   ├── decisions.md                 # shared decision log
 │   ├── member2_mlp_architecture.md  # MLP maths and complexity (Member 2)
 │   └── member3_optimizers.md        # optimizer maths, complexity, methodology, results (Member 3)
 └── results/
     ├── <optimizer>_seed<n>/         # baseline runs: config.json, metrics.csv, routing.json
     ├── summary.csv, routing_summary.csv, all_runs.csv, manifest.json
-    ├── figures/, tables/            # baseline charts and tables
-    └── tuned/                       # tuned runs, tuning/ grid results, figures/, tables/
+    ├── figures/, tables/, exact/    # baseline charts, tables and exact optimality check
+    └── tuned/                       # tuned runs, tuning/ grid results, figures/, tables/, exact/
 ```
 
 ---
@@ -423,11 +469,11 @@ The allocations below follow the supplied concept image. Each member owns implem
 
 ### Member 1 — Bhagya
 
-- [ ] Audit dataset origin, schema, city counts, units, missing values, duplicates, and invalid costs.
+- [x] Audit dataset origin, schema, city counts, units, missing values, duplicates, and invalid costs (origin, schema and units in `data/README.md` §1.5; `audit_matrix` in `src/data/data_pipeline.py` checks missing, non-finite, negative, symmetry, diagonal, range and duplicates; verified by `tests/test_data_pipeline.py`).
 - [x] Define input, output, objective, assumptions, constraints, and classification target (`data/README.md` §1.1).
 - [x] Design features and labels jointly with Zaid; document the reference solver or heuristic (60-feature state and NN + 2-opt labels in `make_instances`/`tour_to_samples`, `src/data/data_pipeline.py`; documented in `data/README.md` §1.3).
 - [x] Create reproducible training, validation, and test partitions without instance leakage (instance-level 350/75/75 split with `SEED = 42` in `build_dataset`; rerunning `python src/data/data_pipeline.py` reproduces 6,650/1,425/1,425 samples).
-- [ ] Fit preprocessing on training data only and save the fitted transformations.
+- [x] Fit preprocessing on training data only and save the fitted transformations (the only transformation is fitted per instance, so no statistic crosses instances or splits; scale factors saved as `train_scale`/`val_scale`/`test_scale` in `processed.npz`; policy in `data/README.md` §1.6, proven by `tests/test_data_pipeline.py`).
 - [x] Deliver data documentation, generation/preprocessing scripts, and split identifiers (`data/README.md`, `src/data/data_pipeline.py`; split identifiers `train_city_idx`/`val_city_idx`/`test_city_idx` saved in the generated `processed.npz`).
 - [x] Write the problem-formulation and preprocessing report sections (drafted in `data/README.md` §1.1–1.4).
 
@@ -444,11 +490,11 @@ The allocations below follow the supplied concept image. Each member owns implem
 
 - [x] Implement or configure SGD, Momentum SGD, Adam, RMSprop, and AdaGrad (`src/optimizers/` — `base.py`, `sgd.py`, `momentum.py`, `adagrad.py`, `rmsprop.py`, `adam.py`; awaiting teammate review).
 - [x] Document update equations, state variables, learning rates, and stability constants (`docs/member3_optimizers.md` §3.1; awaiting teammate review).
-- [x] Verify updates on a small hand-calculated example and reset optimizer state between runs (`tests/test_optimizers.py` — two-step hand calculation, w² bowl, in-place, reset and Adam bias-correction tests; table in `docs/member3_optimizers.md` §3.2; `python -m unittest discover -s tests -v` → 24/24 passing).
+- [x] Verify updates on a small hand-calculated example and reset optimizer state between runs (`tests/test_optimizers.py` — two-step hand calculation, w² bowl, in-place, reset and Adam bias-correction tests; table in `docs/member3_optimizers.md` §3.2; `python -m unittest discover -s tests -v` → 37/37 passing).
 - [x] Start each optimizer from identical copied weights, using equal epochs and batch sizes (`experiments/run_optimizers.py`; identical batches verified by `tests/test_trainer.py::test_every_optimizer_sees_the_same_batches`).
 - [x] Save configurations, seeds, per-epoch metrics, checkpoint selection rules, and timings (`results/<optimizer>_seed<n>/config.json`, `metrics.csv`, `best_weights.npz` (git-ignored), `routing.json`; `results/manifest.json`).
 - [x] Explain per-parameter update cost and additional state memory for every optimizer (`docs/member3_optimizers.md` §3.3; awaiting teammate review).
-- [x] Write the optimizer and controlled-experiment methodology sections (`docs/member3_optimizers.md` §3.4–3.8, including equal-budget tuning in §3.6–3.7; awaiting teammate review).
+- [x] Write the optimizer and controlled-experiment methodology sections (`docs/member3_optimizers.md` §3.4–3.9, including equal-budget tuning in §3.6–3.7 and the exact optimality check in §3.8; awaiting teammate review).
 
 ### Member 4 — Sathish
 
@@ -465,18 +511,18 @@ The allocations below follow the supplied concept image. Each member owns implem
 - [ ] Record student IDs and agreed contributions before submission.
 - [ ] Review another member's work and retain meaningful commit/review evidence.
 - [ ] Ensure every member can explain the full pipeline and their own implementation.
-- [ ] Record decisions and changed assumptions in a shared decision log.
+- [x] Record decisions and changed assumptions in a shared decision log (`docs/decisions.md`).
 
 ## Implementation checklist
 
 ### Data and routing correctness
 
-- [ ] **[Recommended]** Store original data separately from generated/processed data and record provenance and permitted use.
+- [x] **[Recommended]** Store original data separately from generated/processed data and record provenance and permitted use (raw CSV unmodified in `data/raw/`, generated data in git-ignored `data/processed/`; provenance and permitted use in `data/README.md` §1.5).
 - [x] **[Recommended]** Validate dimensions, finite values, city indexing, and cost-matrix assumptions (`validate_matrix` in `src/data/data_pipeline.py` prints shape 100×100, 0 NaN, symmetric, zero diagonal, min 0.63 / max 126.8, 0 duplicates; `validate_tour` rejects non-finite or negative edges).
 - [x] **[Recommended]** Version generation seeds, feature definitions, normalization parameters, and labels (`N_CITIES`, `N_INSTANCES`, `SEED` constants and feature/label code under version control in `src/data/data_pipeline.py`; per-instance max-distance scaling documented in `data/README.md` §1.3).
 - [x] **[Recommended]** Verify route length includes the final return edge (`tour_length` in `src/routing/decoder.py`, tested in `tests/test_mlp.py`).
 - [x] **[Recommended]** Check every output visits each city once, returns to the start, and uses valid edges (`validate_tour` and `decode_tour` in `src/routing/decoder.py`).
-- [ ] **[Recommended]** Handle repeated coordinates, tied decisions, and the documented minimum supported city count.
+- [x] **[Recommended]** Handle repeated coordinates, tied decisions, and the documented minimum supported city count (duplicate-city audit, lowest-index tie-breaking in NN and decoding, supported size 3–100 enforced in `build_dataset`; `data/README.md` §1.7; `tests/test_data_pipeline.py`).
 
 ### MLP and optimizer correctness
 
@@ -511,7 +557,7 @@ The allocations below follow the supplied concept image. Each member owns implem
 | Training time per epoch | Required computational measurement | Done: `metrics.csv`, `figures/epoch_time.png` |
 | Valid-tour rate (%) | Recommended constraint correctness | Done: 100% for all runs, `routing_summary.csv` |
 | Tour cost | Recommended end-to-end routing performance | Done: `routing.json`, `figures/route_cost.png` |
-| Optimality gap (%) on small solvable cases | Recommended comparison with a proven optimum | Pending |
+| Optimality gap (%) on small solvable cases | Recommended comparison with a proven optimum | Done: Held-Karp on all 75 test instances, `exact/optimality_summary.csv` |
 | Cost difference from a heuristic baseline | Recommended larger-instance comparison; not an optimality claim | Done: vs NN and NN + 2-opt on 20-city test instances, `routing_summary.csv` |
 
 For positive known optimal cost `C*`, calculate `gap (%) = 100 × (C_model - C*) / C*`. Handle zero-cost instances separately. Classification accuracy measures agreement with reference labels; it does not establish tour validity or minimum tour cost.
@@ -521,18 +567,18 @@ For positive known optimal cost `C*`, calculate `gap (%) = 100 × (C_model - C*)
 - [x] **[Recommended]** Preserve raw logs behind every table and figure (per-run `metrics.csv`, `routing.json`, `config.json`, plus `all_runs.csv` and `manifest.json` under `results/` and `results/tuned/`).
 - [x] **[Recommended]** Include timing comparisons and uncertainty summaries across repeated runs (`epoch_time.png`, mean ± std in `summary.csv`; timing caveats in `docs/member3_optimizers.md` §3.5/§3.7).
 - [x] **[Recommended]** Compare against a simple routing baseline such as nearest neighbor (`mean_nn_cost` in `routing_summary.csv`; `figures/route_cost.png`).
-- [ ] **[Recommended]** Validate small instances against an exact method within feasible limits.
+- [x] **[Recommended]** Validate small instances against an exact method within feasible limits (Held-Karp in `src/routing/exact.py` (checked against brute force in `tests/test_exact.py`); all 75 test instances of 20 cities solved by `experiments/validate_exact.py` → `results/tuned/exact/`, `results/exact/`).
 - [x] **[Recommended]** Explain failures, unstable runs, label limitations, and cases where classification accuracy and route quality disagree (Momentum overfitting, still-improving Adam/RMSprop, heuristic labels and accuracy-vs-tour-cost gap in `docs/member3_optimizers.md` §3.5–3.8).
 
 ## Mathematics and complexity checklist
 
 - [x] **[Required]** Define layer equations, dimensions, weights, biases, activations, and output interpretation (`docs/member2_mlp_architecture.md` §2.1–2.2).
-- [ ] **[Required]** Define the loss mathematically and justify its fit to the target.
+- [x] **[Required]** Define the loss mathematically and justify its fit to the target (definition in `docs/member2_mlp_architecture.md` §2.2; justification in README [§3](#3-model-architecture-and-system-pipeline)).
 - [x] **[Required]** Explain backpropagation and how gradients reach trainable parameters (`docs/member2_mlp_architecture.md` §2.3; verified by finite differences in `tests/test_mlp.py`).
 - [x] **[Required]** Present and explain update equations for all five optimizers (`docs/member3_optimizers.md` §3.1–3.2; awaiting teammate review).
 - [x] **[Required]** Derive forward and backward time complexity and per-parameter optimizer update complexity (`docs/member2_mlp_architecture.md` §2.6; `docs/member3_optimizers.md` §3.3; awaiting teammate review).
 - [x] **[Recommended]** Include model, activation, gradient, and optimizer-state memory costs to support the rubric's time/space analysis (space column in `docs/member2_mlp_architecture.md` §2.6; optimizer state in `docs/member3_optimizers.md` §3.3).
-- [ ] **[Recommended]** Analyze feature/label generation, route decoding, and reference-solver costs separately from MLP training.
+- [x] **[Recommended]** Analyze feature/label generation, route decoding, and reference-solver costs separately from MLP training (complexity and measured per-instance times in `docs/member3_optimizers.md` §3.8 and README [§8](#8-complexity); `results/tuned/exact/timing.json`).
 - [x] **[Recommended]** Connect theoretical costs with measured timing without treating Big-O as an exact runtime prediction (`docs/member3_optimizers.md` §3.3, §3.5, §3.7).
 
 **Suggested notation for the final derivation:** let `B` be batch size, `E` epochs, `N` training records, `d_l` layer widths, `W = Σ(d_(l-1) × d_l)` dense weights, and `P` all trainable parameters including biases. A dense MLP forward/backward pass typically costs `O(BW)` each; the listed optimizers take `O(1)` work per parameter, or `O(P)` per update. Express epoch/training cost using the actual number of batches. Explain additional state arrays rather than suggesting that all `O(P)` optimizers have identical memory or timing. Validate these assumptions against the final implementation.
@@ -568,7 +614,7 @@ For positive known optimal cost `C*`, calculate `gap (%) = 100 × (C_model - C*)
 ### Final submission gate
 
 - [ ] **[Required]** Recheck the latest lecturer instructions, deadline, and required submission formats.
-- [ ] **[Recommended]** Run from a clean environment using the documented commands.
+- [x] **[Recommended]** Run from a clean environment using the documented commands (fresh copy and new virtual environment with the pinned `requirements.txt`; all commands rerun and results reproduced exactly; see [Reproducibility](#reproducibility)).
 - [x] **[Recommended]** Verify data availability or deterministic generation instructions (raw CSV committed in `data/raw/`; `python src/data/data_pipeline.py` regenerates identical splits (seed 42)).
 - [ ] **[Recommended]** Inspect the final PDF for clipped figures, unreadable source code, missing captions, and broken references.
 - [ ] **[Recommended]** Confirm every checked item has reviewable evidence and no placeholders remain in the final report.
@@ -577,7 +623,7 @@ For positive known optimal cost `C*`, calculate `gap (%) = 100 × (C_model - C*)
 
 ## Reproducibility
 
-**Environment validated:** Member 1 and Member 2's data preparation, MLP unit tests and tour decoding on Windows with Python 3.14.8, `numpy==2.5.3`, `pandas==3.0.6`, `matplotlib==3.11.2` (`requirements.txt`). Member 3's benchmarks, charts and the 24-test suite on Linux (Intel Core i3-1115G4, 4 threads, 15 GB RAM) with Python 3.14.8, `numpy 2.3.5`, `pandas 2.3.3`, `matplotlib 3.10.7`. These still need rerunning on the pinned Windows environment. Commands are listed in [How to run](#10-how-to-run) and results in [Results](#6-results).
+**Environment validated:** Member 1 and Member 2's data preparation, MLP unit tests and tour decoding on Windows with Python 3.14.8, `numpy==2.5.3`, `pandas==3.0.6`, `matplotlib==3.11.2` (`requirements.txt`). Member 3's benchmarks, charts and the 37-test suite on Linux (Intel Core i3-1115G4, 4 threads, 15 GB RAM) with Python 3.14.8, `numpy 2.3.5`, `pandas 2.3.3`, `matplotlib 3.10.7`; the committed results come from this environment. **Clean-environment reproduction:** every documented command in [How to run](#10-how-to-run) was rerun on a fresh copy of the repository, in a new virtual environment with the pinned `requirements.txt` (`numpy 2.5.3`, `pandas 3.0.6`, `matplotlib 3.11.2`). All 37 tests passed, and every accuracy, loss, tour cost, gap, selected learning rate and exact optimum matched the committed results to the last reported digit. Only the epoch times differ: about 0.06–0.09 s per epoch with numpy 2.5.3 against 0.21–0.23 s with numpy 2.3.5. Absolute timings therefore depend on the numpy/BLAS build and should only be compared within one environment. A rerun on Windows by another team member is still outstanding. Commands are listed in [How to run](#10-how-to-run) and results in [Results](#6-results).
 
 - [x] Record the tested Python version, operating system, hardware, and dependency versions (Python 3.14.8 on Windows, pinned in `requirements.txt`; Linux benchmark hardware and versions above and in every `config.json`).
 - [x] Add exact installation and data-preparation commands after validating them (verified `data_pipeline.py` and `unittest`).

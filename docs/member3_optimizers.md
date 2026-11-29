@@ -200,12 +200,48 @@ What changes after equal-budget tuning:
 
 ---
 
-### 3.8 Limitations
+### 3.8 Exact optimality check and cost of the non-training stages
+
+Command: `python experiments/validate_exact.py` (tuned checkpoints → `results/tuned/exact/`) and `python experiments/validate_exact.py --results-dir results` (baseline checkpoints → `results/exact/`).
+
+All 75 held-out 20-city test instances were solved **exactly** with Held-Karp dynamic programming (`src/routing/exact.py`, checked against brute force in `tests/test_exact.py`). This gives the true optimality gap of every tour source:
+
+| Tours | Mean tour cost | Mean gap vs optimum (%) | Optimal tours (%) |
+| --- | ---: | ---: | ---: |
+| Exact optimum (Held-Karp) | 385.01 | 0.00 | 100.0 |
+| Nearest Neighbour | 451.32 | 17.15 | 0.0 |
+| NN + 2-opt reference labels | 393.09 | 2.08 | 42.7 |
+| MLP + SGD (tuned) | 490.71 ± 1.29 | 27.44 ± 0.31 | 0.0 |
+| MLP + SGD + Momentum (tuned) | 481.40 ± 2.85 | 25.04 ± 0.81 | 0.0 |
+| MLP + AdaGrad (tuned) | 474.87 ± 7.96 | 23.32 ± 2.05 | 0.0 |
+| MLP + RMSprop (tuned) | 484.87 ± 3.35 | 25.87 ± 0.93 | 0.0 |
+| MLP + Adam (tuned) | 479.87 ± 4.20 | 24.62 ± 1.11 | 0.0 |
+
+* **The labels are good:** the NN + 2-opt reference tours are only 2.08% above optimal on average, and exactly optimal on 32 of the 75 instances. The model's weak tours are not caused by poor labels.
+* **The model's tours are 23–27% above optimal**, worse than Nearest Neighbour (17.15%), and none of the 1,125 decoded tours (15 models × 75 instances) is optimal. Their mean costs exactly match the route evaluation in §3.7, which confirms both pipelines agree.
+* Baseline checkpoints (`results/exact/`) range from 24.50% (Adam) to 37.64% (Momentum at η = 0.05) above optimal.
+
+**Cost of the non-training stages.** Costs are per 20-city instance, with $n$ the number of cities. Measured times are means over the 75 instances, from `results/tuned/exact/timing.json`.
+
+| Stage | Time complexity | Space | Measured (ms) |
+| --- | --- | --- | ---: |
+| Feature building (`tour_to_samples`) | $O(n^2)$: $n-1$ steps × $3n$ features | $O(n^2)$ | 0.12 |
+| Nearest Neighbour | $O(n^2)$ | $O(n)$ | 0.05 |
+| 2-opt (one improvement pass) | $O(n^2)$ per pass; number of passes is input-dependent | $O(n)$ | 0.38 |
+| Model decoding (`decode_tour`) | $O(nW + n^2)$ | $O(\sum_l d_l + P + n^2)$ | 0.70 |
+| Exact Held-Karp | $O(n^2 2^n)$ | $O(n 2^n)$ | 971 |
+| Whole data pipeline (500 instances of 20 cities + the 100-city baseline) | $O(I \cdot n^2 \cdot \text{passes})$ | $O(I n^2)$ | ≈ 1.5 s in total (`python src/data/data_pipeline.py`) |
+
+These stages are all small compared with training. One training epoch takes ≈ 220 ms, while generating features, labels and NN tours costs well under 1 ms per instance. Model decoding costs about twice as much as 2-opt because it runs 19 forward passes, but it is still under a millisecond. The exponential Held-Karp is over 1,000× slower than any other stage, even at $n = 20$ (≈ 1,400× model decoding, ≈ 2,500× 2-opt). At $n = 100$ it would need $2^{99}$ subsets, which is why the exact method is only used to *validate* small instances and heuristics generate the labels.
+
+---
+
+### 3.9 Limitations
 
 * **Fixed instance size.** The MLP is trained on 20-city instances with 60 inputs and 20 outputs, so it **cannot directly decode the full 100-city instance**. `decode_tour` raises an error when `input_dim != 3n`. The 100-city matrix is only used as the source of the sub-problems and for the NN / 2-opt baseline (991.46 → 831.64).
-* **Heuristic labels.** Labels come from Nearest Neighbour + 2-opt tours, not optimal tours. Accuracy therefore measures agreement with a heuristic, and the "gap vs reference" measures how well the model imitates it. Neither shows optimality.
+* **Heuristic labels.** Labels come from Nearest Neighbour + 2-opt tours, not optimal tours. They are within 2.08% of optimal on average (§3.8), but accuracy still measures agreement with a heuristic, not optimality.
 * **Shared geography.** Every instance is sampled from the same 100 cities. Splitting at instance level prevents whole tours leaking between splits, but test instances still reuse cities and edges seen in training, so this is not a test of generalisation to new maps.
 * **Limited tuning.** The baseline uses one learning rate per optimizer. The tuned run searches only 5 learning rates with one tuning seed, and leaves all other hyperparameters (β, ρ, ε, batch size, epochs) fixed. A wider or multi-seed search could change the ranking.
 * **Few seeds.** Three seeds give only rough mean ± std estimates. No significance test is claimed.
-* **Timing noise.** Epoch times come from one laptop CPU (Intel Core i3-1115G4, 4 threads) and include Python and BLAS overhead. In both runs, drift in machine speed (up to ≈ 23% between seeds for the same optimizer: SGD 0.193 vs 0.236 s in the baseline) was larger than the differences between optimizers, so the measurements cannot rank the optimizers by speed. A dedicated timing benchmark (pinned CPU frequency, repeated interleaved runs) would be needed for that.
+* **Timing noise.** Epoch times come from one laptop CPU (Intel Core i3-1115G4, 4 threads) and include Python and BLAS overhead. In both runs, drift in machine speed (up to ≈ 23% between seeds for the same optimizer: SGD 0.193 vs 0.236 s in the baseline) was larger than the differences between optimizers, so the measurements cannot rank the optimizers by speed. A dedicated timing benchmark (pinned CPU frequency, repeated interleaved runs) would be needed for that. Absolute times also depend on the numpy/BLAS build: a clean rerun with the pinned numpy 2.5.3 reproduced every accuracy and cost exactly, but its epochs took ≈ 0.06–0.09 s instead of ≈ 0.21–0.23 s.
 * **Greedy decoding.** Tours are built by masked argmax with no beam search or 2-opt post-processing. Classification errors early in a tour can push the rest of the tour off course, so route cost can be much worse than accuracy suggests.
