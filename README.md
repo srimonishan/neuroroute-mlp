@@ -80,7 +80,9 @@ Recorded outputs are in [`results/`](results) (baseline) and [`results/tuned/`](
 | **Harsha Wijerathne** | Data | Dataset audit, 20-city instance generation, reference tours, input features, leakage-safe splits, and data documentation |
 | **Zayd Isa Ahmed** | Model | Activations, dense layers, loss, backpropagation, gradient checks, route decoder, and tour validator |
 | **Sri Monishan Robert Kumar** | Optimizers and experiments | Five optimizers, training loop, benchmarks, learning-rate tuning, charts, and exact solver |
-| **Navarathnam Sri Ratheesh** | Evaluation and report | Verification of results against the repository, analysis, and the group report |
+| **Navarathnam Sri Ratheesh** | Evaluation, testing, and report | Independent local verification on Windows (data pipeline, 37/37 unit tests, full benchmarks, tuning, charts, and Held-Karp exact check), evaluation analysis, and finalized group report |
+
+<sub>All 37 unit tests and full experiment pipelines were independently verified locally on Windows (Python 3.14.7, NumPy 2.5.3), reproducing all reported metrics for the finalized report.</sub>
 
 ## Documentation
 
